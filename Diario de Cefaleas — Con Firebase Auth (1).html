@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Diario de Cefaleas</title>
+<!-- Firebase -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, updateProfile } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+  import { getFirestore, collection, addDoc, getDocs, deleteDoc, doc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyAFflveAoVbLdtioRmplGegexF1MXyUCOE",
+    authDomain: "diario-de-cefaleas.firebaseapp.com",
+    projectId: "diario-de-cefaleas",
+    storageBucket: "diario-de-cefaleas.firebasestorage.app",
+    messagingSenderId: "798733969346",
+    appId: "1:798733969346:web:aecfdd29dabef7252a185b"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+
+  // ── STATE ──
+  let currentUser = null;
+  let crises = [];
+  let calDate = new Date();
+  let selectedDateKey = null;
+  let selectedIntensity = null;
+  let selectedSymptoms = [];
+  let selectedTriggers = [];
+
+  const MONTHS = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+  const DAYS = ["Dom","Lun","Mar","Mié","Jue","Vie","Sáb"];
+  const SYMPTOMS = ["Náuseas","Vómitos","Fotofobia","Fonofobia","Aura visual","Aura sensitiva","Rigidez cuello","Pulsante","Mareo","Confusión"];
+  const TRIGGERS = ["Estrés","Poco sueño","Mucho sueño","Menstruación","Alcohol","Cafeína","Ayuno","Cambio climático","Pantallas","Viaje","Ruido fuerte","Olores fuertes"];
+
+  function dateKey(d) { return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+  function todayKey() { return dateKey(new Date()); }
+
+  // ── AUTH STATE ──
+  onAuthStateChanged(auth, async user => {
+    currentUser = user;
+    if (user) {
+      document.getElementById('auth-screen').style.display = 'none';
+      document.getElementById('app-screen').style.display = 'flex';
+      document.getElementById('user-name').textContent = user.displayName || user.email.split('@')[0];
+      await loadCrises();
+      renderAll();
+    } else {
+      document.getElementById('auth-screen').style.display = 'flex';
+      document.getElementById('app-screen').style.display = 'none';
+    }
+  });
+
+  // ── FIRESTORE ──
+  async function loadCrises() {
+    crises = [];
+    try {
+      const q = query(collection(db, "crises"), where("uid", "==", currentUser.uid), orderBy("date", "desc"));
+      const snap = await getDocs(q);
+      snap.forEach(d => crises.push({ id: d.id, ...d.data() }));
+    } catch(e) {
+      // fallback sin orderBy si falta el índice
+      try {
+        const q2 = query(collection(db, "crises"), where("uid", "==", currentUser.uid));
+        const snap2 = await getDocs(q2);
+        snap2.forEach(d => crises.push({ id: d.id, ...d.data() }));
+        crises.sort((a,b) => b.date.localeCompare(a.date));
+      } catch(e2) { showToast("Error cargando datos"); }
+    }
+  }
+
+  async function saveCrisisDB(crisis) {
+    const docRef = await addDoc(collection(db, "crises"), { ...crisis, uid: currentUser.uid });
+    return docRef.id;
+  }
+
+  async function deleteCrisisDB(id) {
+    await deleteDoc(doc(db, "crises", id));
+  }
+
+  // ── AUTH FUNCTIONS ──
+  window.doRegister = async () => {
+    const name = document.getElementById('reg-name').value.trim();
+    const email = document.getElementById('reg-email').value.trim();
+    const pass = document.getElementById('reg-pass').value;
+    if (!name || !email || !pass) { showAuthError("Completá todos los campos"); return; }
+    if (pass.length < 6) { showAuthError("La contraseña debe tener al menos 6 caracteres"); return; }
+    try {
+      setAuthLoading(true);
+      const cred = await createUserWithEmailAndPassword(auth, email, pass);
+      await updateProfile(cred.user, { displayName: name });
+    } catch(e) {
+      setAuthLoading(false);
+      const msgs = { 'auth/email-already-in-use':'Ese email ya está registrado', 'auth/invalid-email':'Email inválido', 'auth/weak-password':'Contraseña muy débil' };
+      showAuthError(msgs[e.code] || "Error al registrarse");
+    }
+  };
+
+  window.doLogin = async () => {
+    const email = document.getElementById('login-email').value.trim();
+    const pass = document.getElementById('login-pass').value;
+    if (!email || !pass) { showAuthError("Completá email y contraseña"); return; }
+    try {
+      setAuthLoading(true);
+      await signInWithEmailAndPassword(auth, email, pass);
+    } catch(e) {
+      setAuthLoading(false);
+      const msgs = { 'auth/user-not-found':'No existe esa cuenta', 'auth/wrong-password':'Contraseña incorrecta', 'auth/invalid-credential':'Email o contraseña incorrectos', 'auth/invalid-email':'Email inválido' };
+      showAuthError(msgs[e.code] || "Error al iniciar sesión");
+    }
+  };
+
+  window.doLogout = async () => { await signOut(auth); crises = []; };
+
+  function showAuthError(msg) { document.getElementById('auth-error').textContent = msg; document.getElementById('auth-error').style.display = 'block'; }
+  function setAuthLoading(v) { document.querySelectorAll('.auth-btn').forEach(b => { b.disabled = v; b.textContent = v ? 'Cargando...' : b.dataset.label; }); }
+
+  window.switchAuthTab = (tab) => {
+    document.getElementById('auth-error').style.display = 'none';
+    document.getElementById('login-form').style.display = tab === 'login' ? 'flex' : 'none';
+    document.getElementById('register-form').style.display = tab === 'register' ? 'flex' : 'none';
+    document.querySelectorAll('.auth-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+  };
+
+  // ── APP TABS ──
+  window.showTab = (name, el) => {
+    document.querySelectorAll('.tab-panel').forEach(p => p.style.display = 'none');
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById('tab-' + name).style.display = 'block';
+    el.classList.add('active');
+    if (name === 'historial') renderHistory();
+    if (name === 'analisis') renderAnalysis();
+  };
+
+  // ── CALENDAR ──
+  function renderCalendar() {
+    const y = calDate.getFullYear(), m = calDate.getMonth();
+    document.getElementById('cal-title').textContent = `${MONTHS[m]} ${y}`;
+    const grid = document.getElementById('cal-grid');
+    const first = new Date(y, m, 1).getDay();
+    const total = new Date(y, m+1, 0).getDate();
+    const prevTotal = new Date(y, m, 0).getDate();
+    const tk = todayKey();
+    let html = DAYS.map(d => `<div class="day-lbl">${d}</div>`).join('');
+    for (let i = first-1; i >= 0; i--) html += `<div class="day other"><span class="day-n">${prevTotal-i}</span></div>`;
+    for (let d = 1; d <= total; d++) {
+      const dt = new Date(y, m, d), dk = dateKey(dt);
+      const dc = crises.filter(c => c.date === dk);
+      const isToday = dk === tk;
+      const dots = dc.map(c => { let cls = 'dot'; if (c.rescue?.used) cls += c.rescue.effectTime <= 30 ? ' f' : ' r'; return `<div class="${cls}"></div>`; }).join('');
+      html += `<div class="day${isToday?' today':''}${dc.length?' crisis':''}" onclick="openModal('${dk}')"><span class="day-n">${d}</span><div class="dots">${dots}</div></div>`;
+    }
+    const rem = (first+total)%7===0?0:7-((first+total)%7);
+    for (let d = 1; d <= rem; d++) html += `<div class="day other"><span class="day-n">${d}</span></div>`;
+    grid.innerHTML = html;
+  }
+
+  window.changeMonth = (dir) => { calDate.setMonth(calDate.getMonth()+dir); renderCalendar(); };
+  window.goToday = () => { calDate = new Date(); renderCalendar(); };
+
+  // ── MODAL ──
+  window.openModal = (dk) => {
+    selectedDateKey = dk;
+    selectedIntensity = null; selectedSymptoms = []; selectedTriggers = [];
+    const [y,m,d] = dk.split('-');
+    const dt = new Date(y,m-1,d);
+    document.getElementById('modal-date').textContent = `${DAYS[dt.getDay()]} ${parseInt(d)} de ${MONTHS[parseInt(m)-1]} ${y}`;
+    document.querySelectorAll('.int-btn').forEach(b => b.className = 'int-btn');
+    document.querySelectorAll('.chip').forEach(c => c.classList.remove('sel'));
+    document.getElementById('f-time').value = '';
+    document.getElementById('f-dur').value = '';
+    document.getElementById('f-notes').value = '';
+    document.getElementById('f-rescue').checked = false;
+    document.getElementById('rescue-box').style.display = 'none';
+    document.getElementById('f-med').value = '';
+    document.getElementById('f-eft').value = '';
+    document.getElementById('f-eff').value = '';
+    renderExisting();
+    document.getElementById('modal').style.display = 'flex';
+  };
+  window.closeModal = () => { document.getElementById('modal').style.display = 'none'; };
+
+  function renderExisting() {
+    const dc = crises.filter(c => c.date === selectedDateKey);
+    const labels = ['','Leve','Moderada','Severa'];
+    document.getElementById('existing').innerHTML = dc.length
+      ? `<div class="prev-lbl">${dc.length} crisis registrada${dc.length>1?'s':''} hoy</div>` + dc.map(c=>`<div class="ci"><div class="ci-dot ci${c.intensity}"></div><div class="ci-info">${labels[c.intensity]}${c.startTime?' · '+c.startTime:''}${c.rescue?.used?'<br><small>💊 '+(c.rescue.med||'Rescate')+'</small>':''}</div><button class="ci-del" onclick="removeCrisis('${c.id}')">✕</button></div>`).join('')
+      : '';
+  }
+
+  window.selectInt = (v, el) => {
+    selectedIntensity = v;
+    document.querySelectorAll('.int-btn').forEach(b => { b.className = 'int-btn'; });
+    el.classList.add('s'+v);
+  };
+
+  window.toggleChip = (el, val, type) => {
+    el.classList.toggle('sel');
+    if (type === 's') selectedSymptoms = selectedSymptoms.includes(val) ? selectedSymptoms.filter(x=>x!==val) : [...selectedSymptoms, val];
+    else selectedTriggers = selectedTriggers.includes(val) ? selectedTriggers.filter(x=>x!==val) : [...selectedTriggers, val];
+  };
+
+  window.toggleRescue = () => {
+    const v = document.getElementById('f-rescue').checked;
+    document.getElementById('rescue-box').style.display = v ? 'block' : 'none';
+  };
+
+  window.saveCrisis = async () => {
+    if (!selectedIntensity) { showToast("Seleccioná la intensidad"); return; }
+    const rescueUsed = document.getElementById('f-rescue').checked;
+    const crisis = {
+      date: selectedDateKey,
+      intensity: selectedIntensity,
+      startTime: document.getElementById('f-time').value || null,
+      duration: parseFloat(document.getElementById('f-dur').value) || null,
+      symptoms: selectedSymptoms,
+      triggers: selectedTriggers,
+      notes: document.getElementById('f-notes').value.trim(),
+      rescue: rescueUsed ? { used: true, med: document.getElementById('f-med').value.trim(), effectTime: parseInt(document.getElementById('f-eft').value)||null, effectiveness: document.getElementById('f-eff').value } : { used: false },
+      createdAt: new Date().toISOString()
+    };
+    try {
+      document.getElementById('btn-save').disabled = true;
+      document.getElementById('btn-save').textContent = 'Guardando...';
+      const id = await saveCrisisDB(crisis);
+      crises.unshift({ id, ...crisis });
+      renderAll();
+      closeModal();
+      showToast("✓ Crisis guardada en la nube");
+    } catch(e) { showToast("Error al guardar"); }
+    document.getElementById('btn-save').disabled = false;
+    document.getElementById('btn-save').textContent = 'Guardar';
+  };
+
+  window.removeCrisis = async (id) => {
+    try {
+      await deleteCrisisDB(id);
+      crises = crises.filter(c => c.id !== id);
+      renderAll();
+      renderExisting();
+      showToast("Crisis eliminada");
+    } catch { showToast("Error al eliminar"); }
+  };
+
+  // ── HISTORY ──
+  function renderHistory() {
+    const fm = document.getElementById('filt-month').value;
+    const fi = document.getElementById('filt-int').value;
+    const fr = document.getElementById('filt-rescue').value;
+    // populate months
+    const months = [...new Set(crises.map(c=>c.date.slice(0,7)))].sort((a,b)=>b.localeCompare(a));
+    const mSel = document.getElementById('filt-month');
+    const cur = mSel.value;
+    mSel.innerHTML = '<option value="">Todos los meses</option>' + months.map(ym=>{ const [y,m]=ym.split('-'); return `<option value="${ym}"${ym===cur?' selected':''}>${MONTHS[parseInt(m)-1]} ${y}</option>`; }).join('');
+
+    let f = [...crises];
+    if (fm) f = f.filter(c=>c.date.startsWith(fm));
+    if (fi) f = f.filter(c=>c.intensity==fi);
+    if (fr==='yes') f = f.filter(c=>c.rescue?.used);
+    if (fr==='no') f = f.filter(c=>!c.rescue?.used);
+
+    const labels=['','Leve','Moderada','Severa'];
+    document.getElementById('history-list').innerHTML = f.length === 0
+      ? '<div class="empty"><div style="font-size:2.5rem">🌿</div><p>No hay crisis que coincidan.</p></div>'
+      : f.map(c => {
+          const [y,m,d] = c.date.split('-');
+          const tags = [...(c.symptoms||[]).map(s=>`<span class="tag">${s}</span>`), ...(c.triggers||[]).map(t=>`<span class="tag n">${t}</span>`), ...(c.rescue?.used?[`<span class="tag r">💊 ${c.rescue.med||'Rescate'}${c.rescue.effectTime?' · '+c.rescue.effectTime+'min':''}</span>`]:[]), ...(c.duration?[`<span class="tag g">⏱ ${c.duration}h</span>`]:[])].join('');
+          return `<div class="hcard"><div class="hcard-top"><div><div class="hcard-title">${labels[c.intensity]}${c.startTime?' · '+c.startTime:''}</div><div class="hcard-date">${parseInt(d)} de ${MONTHS[parseInt(m)-1]} ${y}</div></div><button class="hcard-del" onclick="removeCrisis('${c.id}')">✕</button></div>${tags?`<div class="tags">${tags}</div>`:''} ${c.notes?`<div class="note">${c.notes}</div>`:''}</div>`;
+        }).join('');
+  }
+
+  // ── ANALYSIS ──
+  function renderAnalysis() {
+    const total = crises.length;
+    const withR = crises.filter(c=>c.rescue?.used).length;
+    document.getElementById('an-total').textContent = total;
+    document.getElementById('an-rpct').textContent = total ? Math.round(withR/total*100)+'%' : '0%';
+    const withD = crises.filter(c=>c.duration);
+    document.getElementById('an-dur').textContent = withD.length ? (withD.reduce((a,c)=>a+c.duration,0)/withD.length).toFixed(1)+'h' : '–';
+    const withE = crises.filter(c=>c.rescue?.effectTime);
+    document.getElementById('an-eff').textContent = withE.length ? Math.round(withE.reduce((a,c)=>a+c.rescue.effectTime,0)/withE.length)+'min' : '–';
+    const dc=[0,0,0,0,0,0,0];
+    crises.forEach(c=>{const[y,m,d]=c.date.split('-');dc[new Date(y,m-1,d).getDay()]++;});
+    document.getElementById('an-day').textContent = total ? DAYS[dc.indexOf(Math.max(...dc))] : '–';
+    let streak=0; if(total){const ds=new Set(crises.map(c=>c.date));let d=new Date();while(!ds.has(dateKey(d))&&streak<365){streak++;d.setDate(d.getDate()-1);}}
+    document.getElementById('an-streak').textContent = streak;
+
+    const mm={};
+    crises.forEach(c=>{const ym=c.date.slice(0,7);mm[ym]=(mm[ym]||0)+1;});
+    const m6=Object.keys(mm).sort().slice(-6);
+    const maxM=Math.max(...m6.map(k=>mm[k]),1);
+    document.getElementById('monthly-chart').innerHTML = m6.length===0
+      ? '<p style="color:#a89f95;font-size:.82rem">Sin datos aún</p>'
+      : m6.map(ym=>{const[,m]=ym.split('-');const pct=Math.round(mm[ym]/maxM*100);const hasR=crises.some(c=>c.date.startsWith(ym)&&c.rescue?.used);return `<div class="bc"><div class="bbar${hasR?' rr':''}" style="height:${pct}%"></div><div class="blbl">${MONTHS[parseInt(m)-1].slice(0,3)}<br>${mm[ym]}</div></div>`;}).join('');
+
+    const tm={};
+    crises.forEach(c=>(c.triggers||[]).forEach(t=>tm[t]=(tm[t]||0)+1));
+    const tt=Object.entries(tm).sort((a,b)=>b[1]-a[1]).slice(0,6);
+    const maxT=tt.length?tt[0][1]:1;
+    document.getElementById('triggers-chart').innerHTML = tt.length===0
+      ? '<p style="color:#a89f95;font-size:.82rem">Sin desencadenantes registrados</p>'
+      : tt.map(([n,cnt])=>`<div class="trow"><div class="tname">${n}</div><div class="tbar"><div class="tfill" style="width:${Math.round(cnt/maxT*100)}%"></div></div><div class="tcnt">${cnt}×</div></div>`).join('');
+  }
+
+  // ── AI ──
+  window.runAI = async () => {
+    if (crises.length < 1) { showToast("Registrá al menos una crisis"); return; }
+    document.getElementById('ai-btn').disabled = true;
+    document.getElementById('ai-btn').textContent = 'Analizando...';
+    document.getElementById('ai-result').innerHTML = '<p style="color:#7a6f82">Procesando tus datos...</p>';
+    const summary = crises.slice(-30).map(c=>`Fecha:${c.date} Int:${['','Leve','Moderada','Severa'][c.intensity]} Triggers:[${(c.triggers||[]).join(',')}] Síntomas:[${(c.symptoms||[]).join(',')}] Rescate:${c.rescue?.used?'Sí ('+c.rescue.med+', '+c.rescue.effectTime+'min, '+c.rescue.effectiveness+')':'No'} Dur:${c.duration||'?'}h`).join('\n');
+    try {
+      const r = await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:1000,system:"Sos un asistente médico especializado en cefaleas y migraña. Analizás datos de un diario de crisis y brindás insights útiles, concretos y empáticos en español. Respondé en 3-4 párrafos cortos usando etiquetas <p>. No des diagnósticos, sí patrones y sugerencias de seguimiento médico.",messages:[{role:"user",content:`Mis últimas crisis:\n\n${summary}\n\nAnalizá patrones, desencadenantes frecuentes, efectividad del rescate y dame sugerencias concretas para mi médico.`}]})});
+      const data = await r.json();
+      document.getElementById('ai-result').innerHTML = data.content?.map(b=>b.text||'').join('') || 'Sin respuesta.';
+    } catch { document.getElementById('ai-result').innerHTML = '<p>Error al conectar. Intentá de nuevo.</p>'; }
+    document.getElementById('ai-btn').disabled = false;
+    document.getElementById('ai-btn').textContent = 'Analizar mis crisis';
+  };
+
+  // ── EXPORT ──
+  window.exportCSV = () => {
+    if (!crises.length) { showToast("No hay datos para exportar"); return; }
+    const h = "Fecha,Intensidad,Hora,Duración(h),Síntomas,Desencadenantes,Rescate,Medicamento,Efecto(min),Efectividad,Notas";
+    const rows = crises.map(c=>[c.date,['','Leve','Moderada','Severa'][c.intensity],c.startTime||'',c.duration||'',(c.symptoms||[]).join(';'),(c.triggers||[]).join(';'),c.rescue?.used?'Sí':'No',c.rescue?.med||'',c.rescue?.effectTime||'',c.rescue?.effectiveness||'',(c.notes||'').replace(/,/g,'')].join(','));
+    const blob = new Blob([[h,...rows].join('\n')],{type:'text/csv;charset=utf-8;'});
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `cefaleas_${todayKey()}.csv`; a.click();
+    showToast("📥 CSV descargado");
+  };
+
+  // ── HELPERS ──
+  function renderAll() {
+    updateStats();
+    renderCalendar();
+    if (document.getElementById('tab-historial').style.display==='block') renderHistory();
+    if (document.getElementById('tab-analisis').style.display==='block') renderAnalysis();
+  }
+
+  function updateStats() {
+    const tm = `${new Date().getFullYear()}-${String(new Date().getMonth()+1).padStart(2,'0')}`;
+    document.getElementById('stat-month').textContent = crises.filter(c=>c.date.startsWith(tm)).length;
+    document.getElementById('stat-rescue').textContent = crises.filter(c=>c.rescue?.used).length;
+    document.getElementById('stat-total').textContent = crises.length;
+  }
+
+  let toastTimer;
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(()=>t.classList.remove('show'), 2600);
+  }
+
+  // Enter key on auth
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    if (document.getElementById('register-form').style.display !== 'none') doRegister();
+    else doLogin();
+  });
+</script>
+
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;1,400&family=DM+Sans:wght@300;400;500;600&display=swap');
+*{margin:0;padding:0;box-sizing:border-box}
+:root{--ink:#1a1025;--paper:#f5f0eb;--muted:#a89f95;--accent:#7c4f8e;--accent2:#c45c7a;--light:#ede5f5;--warn:#e07a3f;--ok:#5a9a7f;--card:#fdfaf7;--border:#e0d8d0;--danger:#d94f4f}
+body{font-family:'DM Sans',sans-serif;background:var(--paper);color:var(--ink);min-height:100vh}
+.app{display:flex;flex-direction:column;min-height:100vh;max-width:480px;margin:0 auto;background:var(--card);box-shadow:0 0 40px rgba(0,0,0,.12)}
+
+/* AUTH */
+#auth-screen{position:fixed;inset:0;background:var(--ink);display:flex;align-items:center;justify-content:center;z-index:200;padding:20px}
+.auth-box{background:var(--card);border-radius:24px;padding:32px 28px;width:100%;max-width:380px}
+.auth-box h1{font-family:'Playfair Display',serif;font-size:1.6rem;margin-bottom:4px}
+.auth-box h1 em{color:var(--accent)}
+.auth-box .sub{font-size:0.8rem;color:var(--muted);margin-bottom:24px}
+.auth-tabs{display:flex;gap:0;margin-bottom:20px;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.auth-tab{flex:1;padding:10px;background:none;border:none;cursor:pointer;font-family:'DM Sans',sans-serif;font-size:0.82rem;font-weight:500;color:var(--muted);transition:all .2s}
+.auth-tab.active{background:var(--accent);color:#fff}
+.auth-form{display:flex;flex-direction:column;gap:12px}
+.auth-form input{width:100%;padding:11px 14px;border:1px solid var(--border);border-radius:10px;background:var(--paper);font-family:'DM Sans',sans-serif;font-size:0.9rem;outline:none;transition:border-color .15s}
+.auth-form input:focus{border-color:var(--accent)}
+.auth-btn{padding:12px;border:none;border-radius:10px;background:var(--accent);color:#fff;cursor:pointer;font-family:'DM Sans',sans-serif;font-size:0.9rem;font-weight:600;transition:all .2s;margin-top:4px}
+.auth-btn:hover{background:#6a3f7a}
+.auth-btn:disabled{opacity:.5;cursor:default}
+#auth-error{background:#ffeaea;border:1px solid #f0b0b0;border-radius:8px;padding:10px 14px;font-size:0.8rem;color:var(--danger);display:none;margin-top:4px}
+
+/* HEADER */
+.hdr{background:var(--ink);color:var(--paper);padding:18px 16px 0}
+.hdr-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.hdr-left h1{font-family:'Playfair Display',serif;font-size:1.35rem}
+.hdr-left h1 em{color:#c9a9d8}
+.hdr-user{font-size:0.72rem;color:#7a6f82;margin-top:2px;display:flex;align-items:center;gap:6px}
+.logout-btn{background:none;border:1px solid #3a2f45;border-radius:6px;color:#7a6f82;padding:3px 8px;font-size:0.68rem;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .15s}
+.logout-btn:hover{border-color:#c9a9d8;color:#c9a9d8}
+.hdr-stats{display:flex;gap:14px}
+.hdr-stat .n{font-family:'Playfair Display',serif;font-size:1.5rem;color:#c9a9d8;line-height:1;text-align:center}
+.hdr-stat .l{font-size:0.6rem;text-transform:uppercase;letter-spacing:.08em;color:#7a6f82;margin-top:1px;text-align:center}
+.nav{display:flex;background:var(--ink);border-top:1px solid rgba(255,255,255,.08)}
+.nav-btn{flex:1;background:none;border:none;color:#7a6f82;padding:10px 4px 12px;font-size:0.68rem;font-weight:500;text-transform:uppercase;letter-spacing:.07em;cursor:pointer;border-bottom:2px solid transparent;transition:all .2s;font-family:'DM Sans',sans-serif}
+.nav-btn:hover{color:var(--paper)}
+.nav-btn.active{color:#c9a9d8;border-bottom-color:#c9a9d8}
+
+/* CONTENT */
+.content{flex:1;overflow-y:auto;padding:18px 14px 90px}
+.tab-panel{display:none}
+
+/* CALENDAR */
+.cal-hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.cal-hdr h2{font-family:'Playfair Display',serif;font-size:1.15rem}
+.cal-nav{display:flex;gap:5px}
+.cal-nav button{background:var(--paper);border:1px solid var(--border);border-radius:7px;padding:5px 9px;cursor:pointer;font-size:0.78rem;font-family:'DM Sans',sans-serif;color:var(--ink);transition:all .15s}
+.cal-nav button:hover{background:var(--light);border-color:var(--accent)}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.day-lbl{text-align:center;font-size:0.58rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:5px 0 7px}
+.day{background:var(--paper);border:1px solid var(--border);border-radius:7px;min-height:52px;padding:5px;cursor:pointer;transition:all .15s}
+.day:hover{border-color:var(--accent);background:var(--light)}
+.day.other{opacity:.3;pointer-events:none}
+.day.today{border-color:var(--accent);border-width:2px}
+.day.crisis{background:linear-gradient(135deg,#f8f0ff,#fce8ef);border-color:var(--accent2)}
+.day-n{font-size:0.7rem;font-weight:500;display:block;margin-bottom:3px}
+.today .day-n{background:var(--accent);color:#fff;width:17px;height:17px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:0.62rem}
+.dots{display:flex;flex-wrap:wrap;gap:2px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--accent2)}
+.dot.r{background:var(--warn)}
+.dot.f{background:var(--ok)}
+.legend{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:0.68rem;color:var(--muted)}
+.ldot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:3px}
+
+/* FAB */
+.fab{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;border:none;border-radius:28px;padding:13px 26px;font-size:0.86rem;font-weight:600;cursor:pointer;box-shadow:0 6px 24px rgba(124,79,142,.45);font-family:'DM Sans',sans-serif;transition:all .2s;z-index:50;white-space:nowrap}
+.fab:hover{transform:translateX(-50%) translateY(-2px)}
+
+/* MODAL */
+.overlay{position:fixed;inset:0;background:rgba(26,16,37,.6);backdrop-filter:blur(4px);z-index:100;display:none;align-items:flex-end;justify-content:center}
+.sheet{background:var(--card);border-radius:22px 22px 0 0;padding:20px 18px 36px;width:100%;max-width:480px;max-height:92vh;overflow-y:auto;box-shadow:0 -10px 40px rgba(0,0,0,.2)}
+.handle{width:36px;height:4px;background:var(--border);border-radius:2px;margin:0 auto 18px}
+.sheet h3{font-family:'Playfair Display',serif;font-size:1.2rem;margin-bottom:2px}
+.dtag{font-size:0.76rem;color:var(--muted);margin-bottom:18px;display:block}
+.fg{margin-bottom:16px}
+.fg label,.flbl{display:block;font-size:0.68rem;font-weight:600;text-transform:uppercase;letter-spacing:.09em;color:var(--accent);margin-bottom:7px}
+.int-row{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.int-btn{padding:9px 4px;border:1px solid var(--border);border-radius:9px;background:var(--paper);cursor:pointer;text-align:center;font-size:0.76rem;font-weight:500;transition:all .15s;color:var(--ink);font-family:'DM Sans',sans-serif}
+.int-btn.s1{background:#fff3e0;border-color:#e09060;color:#8a4010}
+.int-btn.s2{background:#ffe0e0;border-color:#d06060;color:#801010}
+.int-btn.s3{background:#f5e0ff;border-color:var(--accent2);color:#6a0030}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{padding:5px 11px;border-radius:16px;border:1px solid var(--border);background:var(--paper);font-size:0.74rem;cursor:pointer;transition:all .15s;color:var(--ink);font-family:'DM Sans',sans-serif}
+.chip.sel{background:var(--accent);color:#fff;border-color:var(--accent)}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+input[type=text],input[type=number],input[type=time],select,textarea{width:100%;padding:9px 12px;border:1px solid var(--border);border-radius:9px;background:var(--paper);font-family:'DM Sans',sans-serif;font-size:0.86rem;color:var(--ink);outline:none;transition:border-color .15s}
+input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+textarea{resize:vertical;min-height:65px}
+.tog-row{display:flex;align-items:center;gap:10px}
+.tog{position:relative;width:42px;height:22px;flex-shrink:0}
+.tog input{display:none}
+.tog-track{position:absolute;inset:0;background:var(--border);border-radius:11px;cursor:pointer;transition:background .2s}
+.tog input:checked+.tog-track{background:var(--accent)}
+.tog-thumb{position:absolute;width:16px;height:16px;background:#fff;border-radius:50%;top:3px;left:3px;transition:transform .2s;box-shadow:0 1px 4px rgba(0,0,0,.2);pointer-events:none}
+.tog input:checked~.tog-thumb{transform:translateX(18px)}
+.rescue-box{background:#fff8f0;border:1px solid #f0d8b0;border-radius:10px;padding:12px;margin-top:8px;display:none}
+.form-btns{display:flex;gap:9px;margin-top:20px}
+.btn-cancel{flex:1;padding:11px;border:1px solid var(--border);border-radius:9px;background:none;cursor:pointer;font-family:'DM Sans',sans-serif;font-size:0.86rem;color:var(--muted)}
+.btn-save{flex:2;padding:11px;border:none;border-radius:9px;background:var(--accent);color:#fff;cursor:pointer;font-family:'DM Sans',sans-serif;font-size:0.86rem;font-weight:600}
+.prev-lbl{font-size:0.68rem;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);margin:16px 0 8px;font-weight:600}
+.ci{background:var(--paper);border:1px solid var(--border);border-radius:9px;padding:9px 11px;margin-bottom:6px;display:flex;align-items:center;gap:9px;font-size:0.8rem}
+.ci-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.ci1{background:#e09060}.ci2{background:#d06060}.ci3{background:var(--accent2)}
+.ci-info{flex:1;line-height:1.5}
+.ci-info small{font-size:.7rem;color:var(--muted)}
+.ci-del{background:none;border:none;cursor:pointer;color:var(--muted);font-size:.85rem;padding:3px}
+.ci-del:hover{color:var(--danger)}
+
+/* HISTORY */
+.filters{display:flex;gap:7px;margin-bottom:14px;flex-wrap:wrap}
+.fsel{padding:6px 10px;border:1px solid var(--border);border-radius:7px;background:var(--card);font-family:'DM Sans',sans-serif;font-size:0.76rem;color:var(--ink);cursor:pointer;outline:none}
+.hcard{background:var(--paper);border:1px solid var(--border);border-radius:12px;padding:13px;margin-bottom:9px}
+.hcard-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.hcard-title{font-family:'Playfair Display',serif;font-size:0.95rem}
+.hcard-date{font-size:0.7rem;color:var(--muted);margin-top:2px}
+.hcard-del{background:none;border:none;cursor:pointer;color:var(--muted);font-size:0.82rem;padding:2px}
+.hcard-del:hover{color:var(--danger)}
+.tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.tag{padding:3px 8px;border-radius:9px;font-size:0.66rem;font-weight:600;background:var(--light);color:var(--accent)}
+.tag.r{background:#fff3e0;color:#8a4010}
+.tag.g{background:#e8f5ee;color:#2a6a4a}
+.tag.n{background:#f0f0f0;color:#555}
+.note{font-size:0.76rem;color:var(--muted);margin-top:6px}
+.empty{text-align:center;padding:40px 20px;color:var(--muted)}
+
+/* ANALYSIS */
+.an-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px}
+.an-card{background:var(--paper);border:1px solid var(--border);border-radius:12px;padding:15px;text-align:center}
+.an-card .bn{font-family:'Playfair Display',serif;font-size:2rem;font-weight:700;color:var(--accent);line-height:1}
+.an-card .bl{font-size:0.62rem;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);margin-top:3px}
+.an-card.w .bn{color:var(--warn)}.an-card.g .bn{color:var(--ok)}
+.section{background:var(--paper);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:10px}
+.section h3{font-family:'Playfair Display',serif;font-size:0.95rem;margin-bottom:12px}
+.bar-chart{display:flex;align-items:flex-end;gap:4px;height:90px;border-bottom:1px solid var(--border);padding-bottom:5px;margin-bottom:4px}
+.bc{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}
+.bbar{width:100%;border-radius:3px 3px 0 0;background:var(--accent);min-height:3px;transition:height .4s}
+.bbar.rr{background:var(--warn)}
+.blbl{font-size:0.58rem;color:var(--muted);text-align:center;margin-top:4px;line-height:1.3}
+.trow{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.tname{min-width:90px;font-size:0.76rem}
+.tbar{flex:1;height:6px;background:var(--border);border-radius:3px;overflow:hidden}
+.tfill{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:3px;transition:width .5s}
+.tcnt{font-size:0.68rem;color:var(--muted);white-space:nowrap}
+.ai-box{background:linear-gradient(135deg,#1a1025,#2d1540);border-radius:12px;padding:16px;color:#e8d8f8;margin-bottom:10px}
+.ai-box h3{font-family:'Playfair Display',serif;font-size:0.95rem;margin-bottom:3px;color:#c9a9d8}
+.ai-box .ai-sub{font-size:0.7rem;color:#7a6f82;margin-bottom:10px}
+.ai-btn{background:linear-gradient(135deg,var(--accent),var(--accent2));border:none;border-radius:8px;color:#fff;padding:9px 14px;font-size:0.8rem;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif;width:100%;transition:all .2s}
+.ai-btn:disabled{opacity:.5;cursor:default}
+.ai-result{margin-top:12px;font-size:0.8rem;line-height:1.7;color:#d8c8f0}
+.ai-result p{margin-bottom:7px}
+.sdiv{font-size:0.66rem;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);margin:16px 0 10px;font-weight:600}
+.export-btn{background:var(--paper);border:1px solid var(--border);border-radius:9px;padding:11px 14px;font-size:0.82rem;font-weight:500;cursor:pointer;font-family:'DM Sans',sans-serif;color:var(--ink);transition:all .15s;width:100%;text-align:left;display:flex;align-items:center;gap:9px}
+.export-btn:hover{border-color:var(--accent);background:var(--light)}
+
+/* TOAST */
+.toast{position:fixed;bottom:82px;left:50%;transform:translateX(-50%) translateY(10px);background:var(--ink);color:var(--paper);padding:9px 18px;border-radius:24px;font-size:0.8rem;font-weight:500;opacity:0;transition:all .3s;z-index:999;pointer-events:none;white-space:nowrap}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+
+<!-- AUTH -->
+<div id="auth-screen">
+  <div class="auth-box">
+    <h1>Diario de <em>Cefaleas</em></h1>
+    <p class="sub">Registrá tus crisis y encontrá patrones</p>
+    <div class="auth-tabs">
+      <button class="auth-tab active" data-tab="login" onclick="switchAuthTab('login')">Iniciar sesión</button>
+      <button class="auth-tab" data-tab="register" onclick="switchAuthTab('register')">Registrarse</button>
+    </div>
+    <!-- LOGIN -->
+    <div id="login-form" class="auth-form">
+      <input type="email" id="login-email" placeholder="Email" autocomplete="email">
+      <input type="password" id="login-pass" placeholder="Contraseña" autocomplete="current-password">
+      <button class="auth-btn" data-label="Ingresar" onclick="doLogin()">Ingresar</button>
+    </div>
+    <!-- REGISTER -->
+    <div id="register-form" class="auth-form" style="display:none">
+      <input type="text" id="reg-name" placeholder="Tu nombre">
+      <input type="email" id="reg-email" placeholder="Email" autocomplete="email">
+      <input type="password" id="reg-pass" placeholder="Contraseña (mín. 6 caracteres)" autocomplete="new-password">
+      <button class="auth-btn" data-label="Crear cuenta" onclick="doRegister()">Crear cuenta</button>
+    </div>
+    <div id="auth-error"></div>
+  </div>
+</div>
+
+<!-- APP -->
+<div id="app-screen" class="app" style="display:none">
+  <div class="hdr">
+    <div class="hdr-top">
+      <div class="hdr-left">
+        <h1>Diario de <em>Cefaleas</em></h1>
+        <div class="hdr-user">👤 <span id="user-name"></span> <button class="logout-btn" onclick="doLogout()">Salir</button></div>
+      </div>
+      <div class="hdr-stats">
+        <div class="hdr-stat"><div class="n" id="stat-month">0</div><div class="l">Mes</div></div>
+        <div class="hdr-stat"><div class="n" id="stat-rescue">0</div><div class="l">Rescate</div></div>
+        <div class="hdr-stat"><div class="n" id="stat-total">0</div><div class="l">Total</div></div>
+      </div>
+    </div>
+    <div class="nav">
+      <button class="nav-btn active" onclick="showTab('calendario',this)">Calendario</button>
+      <button class="nav-btn" onclick="showTab('historial',this)">Historial</button>
+      <button class="nav-btn" onclick="showTab('analisis',this)">Análisis</button>
+    </div>
+  </div>
+
+  <div class="content">
+    <!-- CALENDARIO -->
+    <div id="tab-calendario" class="tab-panel" style="display:block">
+      <div class="cal-hdr">
+        <h2 id="cal-title"></h2>
+        <div class="cal-nav">
+          <button onclick="changeMonth(-1)">←</button>
+          <button onclick="goToday()">Hoy</button>
+          <button onclick="changeMonth(1)">→</button>
+        </div>
+      </div>
+      <div class="cal-grid" id="cal-grid"></div>
+      <div class="legend">
+        <span><span class="ldot" style="background:var(--accent2)"></span>Crisis</span>
+        <span><span class="ldot" style="background:var(--warn)"></span>Con rescate</span>
+        <span><span class="ldot" style="background:var(--ok)"></span>Rescate rápido</span>
+      </div>
+    </div>
+
+    <!-- HISTORIAL -->
+    <div id="tab-historial" class="tab-panel">
+      <div class="filters">
+        <select class="fsel" id="filt-month" onchange="renderHistory()"><option value="">Todos los meses</option></select>
+        <select class="fsel" id="filt-int" onchange="renderHistory()">
+          <option value="">Toda intensidad</option>
+          <option value="1">Leve</option><option value="2">Moderada</option><option value="3">Severa</option>
+        </select>
+        <select class="fsel" id="filt-rescue" onchange="renderHistory()">
+          <option value="">Con/sin rescate</option>
+          <option value="yes">Con rescate</option><option value="no">Sin rescate</option>
+        </select>
+      </div>
+      <div id="history-list"></div>
+    </div>
+
+    <!-- ANÁLISIS -->
+    <div id="tab-analisis" class="tab-panel">
+      <div class="ai-box">
+        <h3>✨ Análisis con IA</h3>
+        <p class="ai-sub">Patrones y sugerencias personalizadas</p>
+        <button class="ai-btn" id="ai-btn" onclick="runAI()">Analizar mis crisis</button>
+        <div class="ai-result" id="ai-result"></div>
+      </div>
+      <div class="sdiv">Estadísticas</div>
+      <div class="an-grid">
+        <div class="an-card"><div class="bn" id="an-total">0</div><div class="bl">Crisis totales</div></div>
+        <div class="an-card w"><div class="bn" id="an-rpct">0%</div><div class="bl">Uso de rescate</div></div>
+        <div class="an-card g"><div class="bn" id="an-dur">–</div><div class="bl">Duración prom.</div></div>
+        <div class="an-card"><div class="bn" id="an-eff">–</div><div class="bl">Efecto rescate</div></div>
+        <div class="an-card w"><div class="bn" id="an-day">–</div><div class="bl">Día más frecuente</div></div>
+        <div class="an-card g"><div class="bn" id="an-streak">0</div><div class="bl">Días sin crisis</div></div>
+      </div>
+      <div class="section"><h3>Crisis por mes</h3><div class="bar-chart" id="monthly-chart"></div></div>
+      <div class="section"><h3>Desencadenantes frecuentes</h3><div id="triggers-chart"></div></div>
+      <div class="sdiv">Exportar</div>
+      <button class="export-btn" onclick="exportCSV()"><span style="font-size:1.1rem">📊</span><div><div style="font-weight:600">Exportar CSV</div><div style="font-size:.7rem;color:var(--muted);margin-top:1px">Compatible con Excel y Google Sheets</div></div></button>
+    </div>
+  </div>
+
+  <!-- FAB -->
+  <button class="fab" onclick="openModal(todayKey())">+ Registrar crisis</button>
+
+  <!-- MODAL -->
+  <div class="overlay" id="modal" onclick="if(event.target===this)closeModal()">
+    <div class="sheet">
+      <div class="handle"></div>
+      <h3>Registrar crisis</h3>
+      <span class="dtag" id="modal-date"></span>
+      <div id="existing"></div>
+      <div class="fg">
+        <label>Intensidad</label>
+        <div class="int-row">
+          <button class="int-btn" onclick="selectInt(1,this)">😣 Leve</button>
+          <button class="int-btn" onclick="selectInt(2,this)">🤕 Moderada</button>
+          <button class="int-btn" onclick="selectInt(3,this)">🤯 Severa</button>
+        </div>
+      </div>
+      <div class="fg">
+        <label>Hora y duración</label>
+        <div class="row2">
+          <input type="time" id="f-time">
+          <input type="number" id="f-dur" placeholder="Duración (hs)" min="0" max="240" step="0.5">
+        </div>
+      </div>
+      <div class="fg">
+        <label>Síntomas</label>
+        <div class="chips" id="sym-chips"></div>
+      </div>
+      <div class="fg">
+        <label>Desencadenantes</label>
+        <div class="chips" id="trig-chips"></div>
+      </div>
+      <div class="fg">
+        <label>Medicación de rescate</label>
+        <div class="tog-row">
+          <label class="tog"><input type="checkbox" id="f-rescue" onchange="toggleRescue()"><div class="tog-track"></div><div class="tog-thumb"></div></label>
+          <span style="font-size:.86rem" id="rescue-lbl">No usé rescate</span>
+        </div>
+        <div class="rescue-box" id="rescue-box">
+          <div class="fg" style="margin-bottom:10px">
+            <span class="flbl">Medicamento</span>
+            <input type="text" id="f-med" placeholder="Ej: Sumatriptán 50mg">
+          </div>
+          <div class="row2">
+            <div><span class="flbl">Tiempo de efecto (min)</span><input type="number" id="f-eft" placeholder="–" min="0" max="300"></div>
+            <div><span class="flbl">Efectividad</span>
+              <select id="f-eff"><option value="">–</option><option value="total">Alivio total</option><option value="parcial">Alivio parcial</option><option value="nulo">Sin efecto</option><option value="rebote">Rebote</option></select>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="fg">
+        <label>Notas</label>
+        <textarea id="f-notes" placeholder="Cualquier detalle relevante..."></textarea>
+      </div>
+      <div class="form-btns">
+        <button class="btn-cancel" onclick="closeModal()">Cancelar</button>
+        <button class="btn-save" id="btn-save" onclick="saveCrisis()">Guardar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script type="module">
+  // Build chips after DOM ready
+  const SYMPTOMS = ["Náuseas","Vómitos","Fotofobia","Fonofobia","Aura visual","Aura sensitiva","Rigidez cuello","Pulsante","Mareo","Confusión"];
+  const TRIGGERS = ["Estrés","Poco sueño","Mucho sueño","Menstruación","Alcohol","Cafeína","Ayuno","Cambio climático","Pantallas","Viaje","Ruido fuerte","Olores fuertes"];
+  document.getElementById('sym-chips').innerHTML = SYMPTOMS.map(s=>`<button class="chip" onclick="toggleChip(this,'${s}','s')">${s}</button>`).join('');
+  document.getElementById('trig-chips').innerHTML = TRIGGERS.map(t=>`<button class="chip" onclick="toggleChip(this,'${t}','t')">${t}</button>`).join('');
+
+  document.getElementById('f-rescue').addEventListener('change', function() {
+    document.getElementById('rescue-lbl').textContent = this.checked ? 'Usé rescate' : 'No usé rescate';
+  });
+</script>
+</body>
+</html>
